@@ -167,6 +167,7 @@ fi
 `POST /api/ingest` 与内部探针告警共享同一套全局静音状态，但去重口径只认 `dedup_key`：
 
 - **全局静音中**：面板或企微菜单点了「静音 N 小时」→ 所有 `fail` / `recovery` 事件**只入库（`delivered=false`），不推送**，直到静音到期或被手动解除。
+  > 注意：外部接入的 `recovery` **同样受全局静音约束**，与内部探针「恢复必发（跳过静音）」的行为不同。依据见 `CONTRACT.md` §5.1 行为第 3 条。
 - **去重（只认 `dedup_key`）**：同一 `dedup_key` 在 `notify.silence_minutes`（默认 30 分钟）内已有记录，则本次**只入库不推送**，响应带 `"deduped":true`。
   - 去重**不看 `source`**，也不看 `message`，只看 `dedup_key`。
   - **请求体不带 `dedup_key` 就完全不去重** —— 每次都推。若脚本每 10 分钟跑一次又没带 `dedup_key`，企微就会每 10 分钟收到一条。
