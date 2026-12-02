@@ -301,7 +301,8 @@
         el("thead", {}, [el("tr", {}, [
           el("th", { text: "名称" }), el("th", { text: "URL" }),
           el("th", { text: "状态" }), el("th", { text: "间隔" }),
-          el("th", { text: "动作" }), el("th", { class: "right", text: "操作" })
+          el("th", { text: "动作" }), el("th", { text: "菜单" }),
+          el("th", { class: "right", text: "操作" })
         ])]),
         el("tbody", {}, list.map(function (t) {
           var ok = t.last_ok;
@@ -320,6 +321,7 @@
             ]),
             el("td", { text: t.interval_s + "s" }),
             el("td", {}, [actionTag(t.action_type)]),
+            el("td", {}, [menuTag(t)]),
             el("td", {}, [el("div", { class: "row-actions" }, [
               el("button", { class: "btn btn-sm", onclick: function () { probeTarget(t.id); }, text: "探测" }),
               t.action_type && t.action_type !== "none"
@@ -340,6 +342,17 @@
     if (!type || type === "none") return el("span", { class: "tag tag-gray", text: "无" });
     if (type === "http") return el("span", { class: "tag tag-warn", text: "HTTP" });
     return el("span", { class: "tag tag-gray", text: type });
+  }
+
+  // CONTRACT §7.1：menu_label 非空且配了 HTTP 动作才会真的进「🔀 切换」菜单
+  function menuTag(t) {
+    if (!t.menu_label) return el("span", { class: "tag tag-gray", text: "—" });
+    var pushable = t.action_type === "http" && t.action_url;
+    return el("span", {
+      class: "tag " + (pushable ? "tag-warn" : "tag-down"),
+      text: pushable ? "ACT:" + t.id : "缺动作",
+      title: pushable ? t.menu_label : "「" + t.menu_label + "」已填，但没有 HTTP 动作，不会进菜单"
+    });
   }
 
   function probeTarget(id) {
@@ -433,7 +446,9 @@
       action_url: d.action_url || "",
       action_headers: d.action_headers || "{}",
       action_body: d.action_body || "",
-      action_confirm: d.action_confirm != null ? d.action_confirm : 1
+      action_confirm: d.action_confirm != null ? d.action_confirm : 1,
+      menu_label: d.menu_label || "",
+      menu_order: d.menu_order != null ? d.menu_order : 0
     };
 
     var body = el("div", {}, [
@@ -470,6 +485,13 @@
       textarea("action_headers", "动作请求头 JSON", f.action_headers, "{}"),
       textarea("action_body", "动作请求体", f.action_body, ""),
       checkbox("action_confirm", "执行前确认", f.action_confirm),
+
+      el("div", { class: "section-title", text: "企微菜单 (可选)" }),
+      el("p", { class: "muted", text: "填了菜单名且配了 HTTP 动作，这个目标就会出现在企微「🔀 切换」菜单里，点一下直接触发动作。" }),
+      el("div", { class: "form-grid" }, [
+        input("menu_label", "菜单按钮名", f.menu_label, false, "如 ♻️自动轮换"),
+        num("menu_order", "排序 (小在前)", f.menu_order),
+      ]),
     ]);
 
     showModal((isNew ? "新建" : "编辑") + "探针目标", [body], [
@@ -477,7 +499,7 @@
       el("button", { class: "btn btn-primary", text: "保存", onclick: function () {
         var data = collectForm(body);
         // 类型转换
-        ["timeout_s", "interval_s", "fail_threshold", "silence_minutes", "notify_recovery", "enabled", "action_confirm"].forEach(function (k) {
+        ["timeout_s", "interval_s", "fail_threshold", "silence_minutes", "notify_recovery", "enabled", "action_confirm", "menu_order"].forEach(function (k) {
           data[k] = parseInt(data[k], 10) || 0;
         });
         ["notify_recovery", "enabled", "action_confirm"].forEach(function (k) {
@@ -755,9 +777,10 @@
     var name = el("span", { text: (isSub ? "└ " : "") + (b.name || "—") });
     if (isSub) name.style.paddingLeft = "14px";
     var type = b.type || (b.sub_button ? "分组" : "—");
+    var isAct = typeof b.key === "string" && b.key.indexOf("ACT:") === 0;
     return el("tr", {}, [
       el("td", {}, [name]),
-      el("td", {}, [el("span", { class: "tag tag-gray", text: type })]),
+      el("td", {}, [el("span", { class: "tag " + (isAct ? "tag-warn" : "tag-gray"), text: isAct ? "ACT" : type })]),
       el("td", { class: "mono", text: b.url || b.key || "—" })
     ]);
   }
