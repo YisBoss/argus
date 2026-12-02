@@ -5,10 +5,12 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from typing import Any
 
@@ -419,6 +421,93 @@ async def del_menu(_: None = Depends(require_auth)) -> dict:
         raise HTTPException(status_code=502, detail=str(e))
     db.add_event("menu", {"action": "delete", "result": result})
     return {"ok": result.get("errcode") == 0, "detail": result.get("errmsg", ""), "raw": result}
+
+
+# ---------------------------------------------------------------------------
+# 外部事件接入（CONTRACT §5.1）
+# ---------------------------------------------------------------------------
+
+class IngestBody(BaseModel):
+    source: str
+    kind: str | None = None
+    message: str
+    dedup_key: str | None = None
+    # 兼容 docs/ingest.md 早期写的 severity 字段名（契约里叫 kind）
+    severity: str | None = None
+
+    def resolved_kind(self) -> str:
+        return (self.kind or self.severity or "").strip()
+
+
+def _ingest_auth_error(request: Request) -> str | None:
+    """共享密钥鉴权（不走 Cookie —— 外部脚本拿不到面板会话）。
+
+    返回 error 码：`ingest disabled`(=403) / `unauthorized`(=401)，通过则 None。
+    """
+    expected = db.get_setting("ingest.api_key", "")
+    if not expected:
+        return "ingest disabled"
+    provided = (request.headers.get("x-ingest-key")
+                or request.headers.get("x-api-key") or "")
+    if not provided or not hmac.compare_digest(provided, expected):
+        return "unauthorized"
+    return None
+
+
+@router.post("/ingest")
+async def ingest(request: Request, body: IngestBody):
+    """外部 watcher 上报事件：统一入 events，fail/recovery 额外写 alerts 并推送。"""
+    err = _ingest_auth_error(request)
+    if err:
+        # CONTRACT §5.1 规定响应体是 {"error": ...}（不是 FastAPI 的 {"detail": ...}）
+        code = 403 if err == "ingest disabled" else 401
+        return JSONResponse(status_code=code, content={"error": err})
+
+    kind = body.resolved_kind()
+    if kind not in ("fail", "recovery", "info"):
+        raise HTTPException(status_code=400, detail="kind 只能是 fail / recovery / info")
+    if not body.source.strip():
+        raise HTTPException(status_code=400, detail="source 必填")
+    if not body.message.strip():
+        raise HTTPException(status_code=400, detail="message 必填")
+
+    # 1) 一律记事件（payload 保留原始请求体）
+    db.add_event(body.source, {"source": body.source, "kind": kind,
+                               "message": body.message, "dedup_key": body.dedup_key})
+
+    # 2) info 只记事件
+    if kind == "info":
+        return {"ok": True, "alert_id": None, "delivered": False, "deduped": False}
+
+    dedup_key = (body.dedup_key or "").strip()
+    try:
+        window = int(db.get_setting("notify.silence_minutes", "30") or 30)
+    except ValueError:
+        window = 30
+
+    # 3) 去重：同 dedup_key 在窗口内已推过 → 只留档不推送
+    if dedup_key and db.find_recent_alert_by_dedup(dedup_key, window):
+        alert_id = db.add_alert(None, kind, body.message,
+                                delivered=False, dedup_key=dedup_key)
+        return {"ok": True, "alert_id": alert_id, "delivered": False, "deduped": True}
+
+    # 4) 全局静音期：落库不推送
+    if monitor.is_silenced():
+        alert_id = db.add_alert(None, kind, body.message,
+                                delivered=False, dedup_key=dedup_key)
+        return {"ok": True, "alert_id": alert_id, "delivered": False, "deduped": False}
+
+    # 5) 推送企微
+    alert_id = db.add_alert(None, kind, body.message,
+                            delivered=False, dedup_key=dedup_key)
+    delivered = False
+    try:
+        wecom_client.send_text(body.message)
+        db.mark_alert_delivered(alert_id)
+        delivered = True
+    except Exception as e:
+        logger.warning("ingest 推送失败 (source=%s): %s", body.source, e)
+    return {"ok": True, "alert_id": alert_id, "delivered": delivered, "deduped": False}
 
 
 # ---------------------------------------------------------------------------

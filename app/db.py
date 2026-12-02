@@ -92,7 +92,8 @@ CREATE TABLE IF NOT EXISTS probe_results(
 CREATE TABLE IF NOT EXISTS alerts(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   target_id INTEGER, ts TEXT NOT NULL, kind TEXT NOT NULL,
-  message TEXT NOT NULL, delivered INTEGER NOT NULL DEFAULT 0
+  message TEXT NOT NULL, delivered INTEGER NOT NULL DEFAULT 0,
+  dedup_key TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS events(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -108,11 +109,29 @@ def init_db() -> None:
     with cursor() as cur:
         cur.executescript(_SCHEMA)
         _migrate_targets(cur)
+        _migrate_alerts(cur)
         for key, default_value in DEFAULT_SETTINGS.items():
             cur.execute(
                 "INSERT OR IGNORE INTO settings(key, value, updated_at) VALUES(?,?,?)",
                 (key, default_value, _now()),
             )
+
+
+# v1.2 新增列：外部接入去重需要把 dedup_key 落到 alerts 上（跨进程持久化）
+_ALERT_MIGRATIONS = (
+    ("dedup_key", "TEXT NOT NULL DEFAULT ''"),
+)
+
+
+def _migrate_alerts(cur: sqlite3.Cursor) -> None:
+    """给已存在的 alerts 表补新列（幂等）。"""
+    have = {r[1] for r in cur.execute("PRAGMA table_info(alerts)").fetchall()}
+    for col, decl in _ALERT_MIGRATIONS:
+        if col not in have:
+            cur.execute(f"ALTER TABLE alerts ADD COLUMN {col} {decl}")
+    # 索引必须在补列之后建：老库的 alerts 表没有 dedup_key，
+    # 放到 _SCHEMA 里会先于 ALTER 执行而报 "no such column: dedup_key"。
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_alerts_dedup ON alerts(dedup_key, ts)")
 
 
 # v1.1 新增列：老库是 CREATE TABLE IF NOT EXISTS 建的，加列必须显式 ALTER
@@ -335,12 +354,13 @@ def count_recent_failures(target_id: int) -> int:
 # alerts
 # ---------------------------------------------------------------------------
 
-def add_alert(target_id: int | None, kind: str, message: str, delivered: bool = False) -> int:
+def add_alert(target_id: int | None, kind: str, message: str, delivered: bool = False,
+              dedup_key: str = "") -> int:
     with cursor() as cur:
         cur.execute(
-            "INSERT INTO alerts(target_id, ts, kind, message, delivered) "
-            "VALUES(?,?,?,?,?)",
-            (target_id, _now(), kind, message, 1 if delivered else 0),
+            "INSERT INTO alerts(target_id, ts, kind, message, delivered, dedup_key) "
+            "VALUES(?,?,?,?,?,?)",
+            (target_id, _now(), kind, message, 1 if delivered else 0, dedup_key or ""),
         )
         return cur.lastrowid
 
@@ -353,6 +373,20 @@ def list_alerts(limit: int = 50) -> list[dict]:
         (limit,),
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+def find_recent_alert_by_dedup(dedup_key: str, within_minutes: int) -> dict | None:
+    """外部接入去重用：同一 dedup_key 在窗口内是否已有记录。"""
+    if not dedup_key:
+        return None
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=max(within_minutes, 0))).isoformat()
+    conn = get_conn()
+    row = conn.execute(
+        "SELECT id, target_id, ts, kind, message, delivered FROM alerts "
+        "WHERE dedup_key=? AND ts >= ? ORDER BY id DESC LIMIT 1",
+        (dedup_key, cutoff),
+    ).fetchone()
+    return dict(row) if row else None
 
 
 def get_last_alert_of_kind(target_id: int, kind: str) -> dict | None:
