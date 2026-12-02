@@ -71,6 +71,7 @@ Open `http://<host-IP>:<HUB_PORT>` and log in with the initial password (default
 - **Add a monitor target**: Panel → Targets → New → fill in URL, expected status, interval. An intentionally wrong URL triggers an immediate WeCom alert; fixing it triggers a recovery notice.
 - **Generate a menu**: Panel → Menu → one-click default template → push. The WeCom app will show four buttons: status / self-test / panel / silence-1h.
 - **Configure an action**: Each target can bind an HTTP action (e.g. `POST https://your-service/restart`); when an alert fires you can manually confirm execution in the panel.
+- **External event ingest**: Other scripts/services can `curl POST /api/ingest` with a shared key to funnel alerts in, reusing dedup, silence, alert history and the menu instead of each reimplementing WeCom crypto. See [External event ingest](docs/ingest.md).
 
 ## Panel pages
 
